@@ -3547,7 +3547,7 @@ from typing import Literal
 @mcp.tool()
 @audit_log
 def offline_analysis_tools(
-    action: Literal["entropy", "identify_hash", "decode_string", "xor_brute", "identify_constant"],
+    action: Literal["entropy", "identify_hash", "decode_string", "xor_brute", "identify_constant", "file_format"],
     data: str = "", value: str = "", method: str = "auto", min_len: int = 4
 ) -> Any:
     """Zero-backend analysis of bytes/strings/constants the AI already has in hand.
@@ -3557,6 +3557,7 @@ def offline_analysis_tools(
     - decode_string:      decode `data` via `method` (base64|hex|rot13|url|gzip|zlib|auto).
     - xor_brute:          brute single-byte XOR keys over `data`, rank by printability.
     - identify_constant:  recognize a magic constant in `value` (crypto IVs, CRC polys, TEA delta...).
+    - file_format:        identify a file/blob type from its leading magic bytes in `data`.
     """
     from . import offline_tools as _ot
     try:
@@ -3565,9 +3566,41 @@ def offline_analysis_tools(
         elif action == "decode_string": return _ot.decode_string(data, method)
         elif action == "xor_brute": return _ot.xor_brute(data, min_len)
         elif action == "identify_constant": return _ot.identify_constant(value or data)
+        elif action == "file_format": return _ot.identify_file_format(data)
         else: return {"error": f"Unknown offline_analysis action: {action}"}
     except Exception as e:
         return handle_error(e)
+
+
+@mcp.tool()
+def list_capabilities(router: str = "") -> Any:
+    """Discover everything NexusRE can do: a machine-readable map of every
+    consolidated router tool and the `action` values each one accepts.
+
+    Call this first to learn the toolset — the router pattern hides sub-actions
+    behind a single `action` argument, so this is how an AI sees the full menu.
+    Pass `router` (e.g. "decompilation_tools") to inspect just one.
+    """
+    import typing as _t
+    routers: Dict[str, Any] = {}
+    for gname, gobj in list(globals().items()):
+        if not (gname.endswith("_tools") or gname in ("execute_backend_action", "execute_pipeline")):
+            continue
+        fn = getattr(gobj, "__wrapped__", gobj)
+        if not callable(fn):
+            continue
+        annotations = getattr(fn, "__annotations__", {})
+        action_hint = annotations.get("action")
+        actions = list(_t.get_args(action_hint)) if action_hint is not None else []
+        doc = (fn.__doc__ or "").strip().splitlines()
+        routers[gname] = {
+            "description": doc[0].strip() if doc else "",
+            "actions": actions,
+        }
+    if router:
+        return {router: routers.get(router, {"error": f"Unknown router '{router}'"})}
+    total_actions = sum(len(r["actions"]) for r in routers.values())
+    return {"routers": routers, "router_count": len(routers), "action_count": total_actions}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

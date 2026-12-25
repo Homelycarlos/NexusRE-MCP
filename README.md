@@ -5,6 +5,7 @@
 **The easiest way to let your AI talk to your game hacking tools.**
 
 [![PyPI version](https://badge.fury.io/py/nexusre-mcp.svg)](https://badge.fury.io/py/nexusre-mcp)
+[![Tests](https://github.com/Homelycarlos/NexusRE-MCP/actions/workflows/tests.yml/badge.svg)](https://github.com/Homelycarlos/NexusRE-MCP/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Discord](https://img.shields.io/discord/1234567890?label=Discord&logo=discord&color=5865F2)](https://discord.gg/se2jNpAmSq)
 
@@ -106,7 +107,8 @@ NexusRE connects to backend plugins in the `plugins/` folder. Right now, it supp
 * **Function Similarity Search:** Find functions that look like known crypto, networking, or anti-cheat patterns.
 * **YARA Rule Generation:** Auto-generate YARA rules from any function for signature scanning.
 * **Cross-Tool Symbol Sync:** Rename a function in IDA and push it to Ghidra (or vice versa) in one command.
-* **Offline Analysis (no backend needed):** Shannon entropy to spot packed/encrypted blobs, hash-type identification, string decoding (base64/hex/rot13/url/gzip/zlib), single-byte XOR brute-forcing, and magic-constant recognition (crypto IVs, CRC polynomials, TEA deltas) — all via the `offline_analysis_tools` router.
+* **Offline Analysis (no backend needed):** Shannon entropy to spot packed/encrypted blobs, hash-type identification, string decoding (base64/hex/rot13/url/gzip/zlib), single-byte XOR brute-forcing (ranked by text-likeness), magic-constant recognition (crypto IVs, CRC polynomials, TEA deltas), and file-format identification from magic bytes — all via the `offline_analysis_tools` router.
+* **Capability Discovery:** Call `list_capabilities` to get a machine-readable map of every router and the actions behind it — so the AI can see the full toolset (100+ actions) at a glance instead of guessing.
 
 ---
 

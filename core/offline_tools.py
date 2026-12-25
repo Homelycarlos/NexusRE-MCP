@@ -16,7 +16,11 @@ from typing import Any, List
 
 
 def _to_bytes(data: str) -> bytes:
-    """Accept hex ('48 8B' or '488b'), base64, or raw text and return bytes."""
+    """Accept hex ('48 8B' or '488b') or raw text and return bytes.
+
+    Hex is detected first (even-length, hex-only after stripping spaces/0x/commas);
+    anything else is treated as UTF-8 text. For base64 input, use decode_string.
+    """
     s = data.strip()
     compact = s.replace(" ", "").replace("0x", "").replace(",", "")
     if compact and len(compact) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact):
@@ -124,11 +128,21 @@ def xor_brute(data: str, min_len: int = 4) -> Any:
         dec = bytes(b ^ key for b in raw)
         printable = sum(1 for b in dec if 32 <= b < 127 or b in (9, 10, 13))
         ratio = printable / len(dec)
-        if ratio > 0.9:
-            text = dec.decode("ascii", "replace")
-            if len(text.strip()) >= min_len:
-                hits.append({"key": hex(key), "printable_ratio": round(ratio, 3), "text": text})
-    hits.sort(key=lambda h: h["printable_ratio"], reverse=True)
+        if ratio <= 0.9:
+            continue
+        text = dec.decode("ascii", "replace")
+        if len(text.strip()) < min_len:
+            continue
+        # Text-likeness: real plaintext is mostly letters/digits/spaces, not symbol
+        # soup. This breaks ties between equally-"printable" keys so words surface.
+        texty = sum(1 for b in dec if chr(b).isalnum() or b in (32, 9, 10, 13, 95))
+        hits.append({
+            "key": hex(key),
+            "printable_ratio": round(ratio, 3),
+            "text_score": round(texty / len(dec), 3),
+            "text": text,
+        })
+    hits.sort(key=lambda h: (h["text_score"], h["printable_ratio"]), reverse=True)
     return {"candidates": hits[:10]} if hits else {"message": "No printable single-byte XOR key found."}
 
 
@@ -150,6 +164,47 @@ _MAGIC_CONSTANTS = {
     0xFEEDFACE: "Mach-O 32-bit magic",
     0x5F3759DF: "Fast inverse square root constant (Quake)",
 }
+
+
+# (magic-prefix, label). Order matters: longer/more-specific prefixes first.
+_FILE_MAGIC = [
+    (b"MZ", "DOS/PE executable (Windows .exe/.dll)"),
+    (b"\x7fELF", "ELF executable (Linux/Unix)"),
+    (b"\xfe\xed\xfa\xce", "Mach-O 32-bit (macOS)"),
+    (b"\xfe\xed\xfa\xcf", "Mach-O 64-bit (macOS)"),
+    (b"\xcf\xfa\xed\xfe", "Mach-O 64-bit LE (macOS)"),
+    (b"\xca\xfe\xba\xbe", "Mach-O FAT / Java class"),
+    (b"PK\x03\x04", "ZIP / JAR / APK / Office OOXML"),
+    (b"Rar!\x1a\x07", "RAR archive"),
+    (b"\x1f\x8b", "GZIP compressed"),
+    (b"BZh", "BZIP2 compressed"),
+    (b"\xfd7zXZ\x00", "XZ compressed"),
+    (b"7z\xbc\xaf\x27\x1c", "7-Zip archive"),
+    (b"\x89PNG\r\n\x1a\n", "PNG image"),
+    (b"\xff\xd8\xff", "JPEG image"),
+    (b"GIF87a", "GIF image"),
+    (b"GIF89a", "GIF image"),
+    (b"%PDF-", "PDF document"),
+    (b"\xde\xc0\x17\x0b", "LZ4 frame"),
+    (b"\x00\x61\x73\x6d", "WebAssembly (wasm) module"),
+    (b"dex\n", "Android DEX bytecode"),
+    (b"\xed\xab\xee\xdb", "RPM package"),
+    (b"!<arch>\n", "Unix ar / .deb / static lib"),
+]
+
+
+def identify_file_format(data: str) -> Any:
+    """Identify a file/blob type from its leading magic bytes (hex/base64/text)."""
+    raw = _to_bytes(data)
+    if not raw:
+        return {"error": "No data."}
+    head = raw[:16]
+    for prefix, label in _FILE_MAGIC:
+        if raw.startswith(prefix):
+            return {"format": label, "magic": head[:len(prefix)].hex(" "),
+                    "head_hex": head.hex(" ")}
+    return {"format": "unknown", "head_hex": head.hex(" "),
+            "note": "No known magic signature in the first bytes."}
 
 
 def identify_constant(value: str) -> Any:
