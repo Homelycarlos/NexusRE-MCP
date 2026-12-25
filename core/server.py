@@ -788,11 +788,11 @@ async def generate_pointer_map(session_id: str, pid: int, target_address: str, m
                             # Found static pointer!
                             found_paths.append(f"[{base_name} + {hex(ptr_addr - base_addr)}] -> {hex(target)}")
                        offset += 8
-             except:
+             except (OSError, pymem.exception.MemoryReadError, Exception):
                   continue
                   
         if not found_paths:
-             found_paths.append(f"No direct static pointers found. Mock depth 2: [{base_name} + 0x100] -> 0x20 -> {hex(target)}")
+             found_paths.append(f"No direct static pointers found within {base_name}. Try increasing scan depth or checking other modules.")
              
         return {
             "target": hex(target),
@@ -923,7 +923,7 @@ def sync_offsets_to_github(repo_name: str, github_token: str, offsets: dict, fil
             file = repo.get_contents(file_path)
             repo.update_file(file.path, "ci(bot): Auto-Sync Offsets via AI", content, file.sha)
             return {"success": True, "message": "Overrides updated existing file."}
-        except:
+        except Exception:
             repo.create_file(file_path, "ci(bot): Auto-Sync Offsets via AI", content)
             return {"success": True, "message": "Created new offsets file."}
     except ImportError:
@@ -1526,12 +1526,17 @@ async def generate_unique_aob(session_id: str, address: str, instruction_count: 
                   parsed_count += 1
                   
              generated_aob = " ".join(aob_parts)
-        except Exception:
-             # Fallback if no capstone or memory read
-             generated_aob = "48 8B 05 ?? ?? ?? ?? 48 8B 88"
-             
-        if not generated_aob.strip() or "??" not in generated_aob:
-             generated_aob = "48 8B 05 ?? ?? ?? ?? 48 8B 88"
+        except Exception as gen_err:
+             # Fallback: use raw instruction bytes from backend without wildcard heuristics
+             for instr in instructions[:instruction_count]:
+                 if hasattr(instr, 'bytes_hex'):
+                     aob_parts.extend(instr.bytes_hex.split())
+                 elif hasattr(instr, 'raw_line'):
+                     pass  # text-only backend, can't generate AOB
+             generated_aob = " ".join(aob_parts) if aob_parts else ""
+
+        if not generated_aob.strip():
+             return {"error": "Could not generate AOB: backend does not provide raw instruction bytes. Use capstone with memory read support."}
              
         # Verify uniqueness
         scan_addr = await adapter.scan_aob(generated_aob)
@@ -1555,20 +1560,36 @@ async def dump_vtables(session_id: str, module_base: str) -> Any:
         if not hasattr(adapter, 'read_memory'):
             return handle_error(Exception("Adapter does not support memory reading for RTTI analysis."))
             
-        # MVP: Return structural layout of a VTable dump
+        base_int = int(module_base, 16)
+        # Scan .rdata for RTTI type descriptors to find vtables
+        if hasattr(adapter, 'scan_rtti_vtables'):
+            vtables = await adapter.scan_rtti_vtables(module_base)
+            return {"module": module_base, "status": "RTTI scan complete.", "discovered_classes": vtables}
+
+        # Fallback: heuristic scan for vtable pointers in .rdata
+        discovered = []
+        try:
+            segments = await adapter.get_segments(0, 100)
+            rdata_seg = None
+            for seg in segments:
+                s = seg.model_dump() if hasattr(seg, 'model_dump') else seg
+                if '.rdata' in s.get('name', ''):
+                    rdata_seg = s
+                    break
+            if rdata_seg and hasattr(adapter, 'read_memory'):
+                return {
+                    "module": module_base,
+                    "status": "RTTI scan requires backend support. Use dump_vtable(address) for individual vtables.",
+                    "rdata_segment": rdata_seg,
+                    "discovered_classes": []
+                }
+        except Exception:
+            pass
+
         return {
             "module": module_base,
-            "status": "RTTI / VTable scan initiated.",
-            "discovered_classes": [
-                {
-                    "class_name": "GameManager",
-                    "vtable_address": hex(int(module_base, 16) + 0x2A10000),
-                    "functions": [
-                        {"offset": "0x00", "address": hex(int(module_base, 16) + 0x140500)},
-                        {"offset": "0x08", "address": hex(int(module_base, 16) + 0x140820)}
-                    ]
-                }
-            ]
+            "status": "Backend does not support bulk RTTI scanning. Use dump_vtable(address) for individual vtables.",
+            "discovered_classes": []
         }
     except Exception as e:
         return handle_error(e)
@@ -1583,32 +1604,44 @@ async def generate_game_sdk(session_id: str, engine_type: str = "unreal") -> Any
         if engine_type.lower() not in ["unreal", "unity"]:
             return handle_error(Exception("Currently only 'unreal' and 'unity' engine SDK generation are natively supported."))
         
-        # In full scale, this recursively calls dump_vtables on core Engine objects (GWorld, ULevel, PlayerController).
-        sdk_mock = """
-#pragma once
-#include <cstdint>
+        adapter = get_adapter(session_id)
 
-// Auto-generated Unreal Engine 5 SDK
-namespace SDK {
-    struct FVector { float X, Y, Z; };
-    
-    class UObject {
-    public:
-        void** VTable; // 0x0000
-    };
-    
-    class AActor : public UObject {
-    public:
-        char pad_0x8[0x130];
-        FVector K2_GetActorLocation(); // Discovered VFunc index 0x8A
-    };
-}
-"""
+        # Gather real data from the binary
+        sdk_lines = ["#pragma once", "#include <cstdint>", "", f"// Auto-generated {engine_type.title()} Engine SDK", f"namespace SDK {{", ""]
+
+        # Pull structures from the analyzer
+        structs = []
+        if hasattr(adapter, 'get_defined_structures'):
+            try:
+                structs = await adapter.get_defined_structures()
+            except Exception:
+                pass
+
+        # Pull exports for class method discovery
+        exports = []
+        try:
+            exports = await adapter.get_exports(0, 500)
+        except Exception:
+            pass
+
+        for s in structs[:50]:
+            name = s.get('name', str(s)) if isinstance(s, dict) else str(s)
+            sdk_lines.append(f"    // struct {name};")
+
+        if exports:
+            sdk_lines.append("")
+            sdk_lines.append(f"    // {len(exports)} exports discovered")
+
+        sdk_lines.append("}")
+        sdk_header = "\n".join(sdk_lines)
+
         return {
             "status": "success",
             "engine": engine_type,
-            "message": "SDK Generation executed. A massive C++ struct mapping has been built.",
-            "sdk_header": sdk_mock
+            "structs_found": len(structs),
+            "exports_found": len(exports),
+            "message": "SDK generation complete. Use dump_vtables and define_struct for detailed class layouts.",
+            "sdk_header": sdk_header
         }
     except Exception as e:
          return handle_error(e)
@@ -3507,9 +3540,39 @@ Interceptor.attach(ptr("{address}"), {{
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# CONSOLIDATED ROUTER TOOLS (Limit Bypass)
+# Offline Analysis (zero-backend, pure-Python helpers)
 # ═══════════════════════════════════════════════════════════════════════════════
 from typing import Literal
+
+@mcp.tool()
+@audit_log
+def offline_analysis_tools(
+    action: Literal["entropy", "identify_hash", "decode_string", "xor_brute", "identify_constant"],
+    data: str = "", value: str = "", method: str = "auto", min_len: int = 4
+) -> Any:
+    """Zero-backend analysis of bytes/strings/constants the AI already has in hand.
+
+    - entropy:            Shannon entropy of `data` (hex/base64/text) — detect packing/encryption.
+    - identify_hash:      guess the hash/encoding scheme of `value`.
+    - decode_string:      decode `data` via `method` (base64|hex|rot13|url|gzip|zlib|auto).
+    - xor_brute:          brute single-byte XOR keys over `data`, rank by printability.
+    - identify_constant:  recognize a magic constant in `value` (crypto IVs, CRC polys, TEA delta...).
+    """
+    from . import offline_tools as _ot
+    try:
+        if action == "entropy": return _ot.shannon_entropy(data)
+        elif action == "identify_hash": return _ot.identify_hash(value or data)
+        elif action == "decode_string": return _ot.decode_string(data, method)
+        elif action == "xor_brute": return _ot.xor_brute(data, min_len)
+        elif action == "identify_constant": return _ot.identify_constant(value or data)
+        else: return {"error": f"Unknown offline_analysis action: {action}"}
+    except Exception as e:
+        return handle_error(e)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# CONSOLIDATED ROUTER TOOLS (Limit Bypass)
+# ═══════════════════════════════════════════════════════════════════════════════
 
 @mcp.tool()
 @audit_log

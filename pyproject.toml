@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nexusre-mcp"
-version = "4.0.0"
+version = "4.1.0"
 description = "Enterprise-grade MCP Server for Reverse Engineering — Auto-annotation, vulnerability scanning, cross-tool sync, and 50+ AI-powered analysis tools"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -61,7 +61,7 @@ Issues = "https://github.com/Homelycarlos/NexusRE-MCP/issues"
 nexusre-mcp = "main:main_cli"
 
 [tool.hatch.build.targets.wheel]
-packages = ["core", "adapters", "schemas", "plugins"]
+packages = ["core", "adapters", "schemas", "plugins", "scripts"]
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -70,7 +70,7 @@ include = [
     "schemas/",
     "plugins/",
     "main.py",
-    "install_plugins.bat",
+    "install.bat",
     "README.md",
     "LICENSE",
 ]

@@ -150,7 +150,7 @@ class CacheEntry:
 class LRUCache:
     """Thread-safe LRU cache with TTL expiration and SQLite persistence."""
 
-    def __init__(self, name: str, max_size: int = 500, default_ttl: int = 300):
+    def __init__(self, name: str = "default", max_size: int = 500, default_ttl: int = 300, persist: bool = True):
         self.name = name
         self._cache: OrderedDict[str, CacheEntry] = OrderedDict()
         self._lock = threading.Lock()
@@ -158,11 +158,16 @@ class LRUCache:
         self._default_ttl = default_ttl
         self._hits = 0
         self._misses = 0
-        self._db_path = get_db_path()
-        self._writer = _get_writer(self._db_path)
+        self._persist = persist
 
-        self._init_db()
-        self._load_from_db()
+        if self._persist:
+            self._db_path = get_db_path()
+            self._writer = _get_writer(self._db_path)
+            self._init_db()
+            self._load_from_db()
+        else:
+            self._db_path = None
+            self._writer = None
 
     def _init_db(self):
         try:
@@ -201,6 +206,8 @@ class LRUCache:
     # -- DB ops now go through the batched writer ----------------------------
 
     def _save_to_db(self, key: str, value, expires_at: float):
+        if not self._persist:
+            return
         try:
             val_json = json.dumps(value)
         except TypeError as e:
@@ -212,18 +219,24 @@ class LRUCache:
         )
 
     def _delete_from_db(self, key: str):
+        if not self._persist:
+            return
         self._writer.enqueue(
             "DELETE FROM persistent_cache WHERE name=? AND key=?",
             (self.name, key),
         )
 
     def _delete_prefix_db(self, prefix: str):
+        if not self._persist:
+            return
         self._writer.enqueue(
             "DELETE FROM persistent_cache WHERE name=? AND key LIKE ?",
             (self.name, prefix + "%"),
         )
 
     def _clear_db(self):
+        if not self._persist:
+            return
         self._writer.enqueue(
             "DELETE FROM persistent_cache WHERE name=?",
             (self.name,),

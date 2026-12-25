@@ -380,7 +380,7 @@ class TestCache:
 
     def test_set_and_get(self):
         from core.cache import LRUCache
-        cache = LRUCache(max_size=10, default_ttl=60)
+        cache = LRUCache(max_size=10, default_ttl=60, persist=False)
         cache.set("key1", "value1")
         assert cache.get("key1") == "value1"
         assert cache.get("missing") is None
@@ -388,7 +388,7 @@ class TestCache:
     def test_ttl_expiration(self):
         import time
         from core.cache import LRUCache
-        cache = LRUCache(max_size=10, default_ttl=1)  # 1 second TTL
+        cache = LRUCache(max_size=10, default_ttl=1, persist=False)  # 1 second TTL
         cache.set("expire_me", "data", ttl=1)
         assert cache.get("expire_me") == "data"
         time.sleep(1.1)
@@ -396,7 +396,7 @@ class TestCache:
 
     def test_lru_eviction(self):
         from core.cache import LRUCache
-        cache = LRUCache(max_size=3, default_ttl=60)
+        cache = LRUCache(max_size=3, default_ttl=60, persist=False)
         cache.set("a", 1)
         cache.set("b", 2)
         cache.set("c", 3)
@@ -406,7 +406,7 @@ class TestCache:
 
     def test_stats(self):
         from core.cache import LRUCache
-        cache = LRUCache(max_size=10, default_ttl=60)
+        cache = LRUCache(max_size=10, default_ttl=60, persist=False)
         cache.set("x", 1)
         cache.get("x")  # hit
         cache.get("y")  # miss

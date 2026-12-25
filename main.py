@@ -9,7 +9,7 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.server import mcp
-from core.setup_scanner import deep_scan_for_re_tools, do_install_plugins
+from core.setup_scanner import deep_scan_for_re_tools, fast_scan_for_re_tools, do_install_plugins
 
 logger = logging.getLogger("NexusRE")
 
@@ -61,124 +61,92 @@ def print_config():
     print("=========================================")
     print(" NEXUSRE-MCP SERVER CONFIGURATION")
     print("=========================================\n")
-    print("Copy the JSON block below and paste it into your MCP client's configuration file:")
+    print("Copy the JSON block below and paste it into your MCP client's configuration file.")
+    print("(Or just run 'nexusre-mcp --install' to auto-configure every client on this machine.)\n")
     print(" - Claude Desktop: %APPDATA%\\Claude\\claude_desktop_config.json or ~/Library/Application Support/Claude/claude_desktop_config.json")
-    print(" - Cursor / Roo Code / Cline: Add to your MCP settings or workspace mcp.json")
-    print(" - Windsurf / Trae: ~/.codeium/windsurf/mcp_config.json")
-    print(" - Kiro IDE: ~/.kiro/settings/mcp.json\n")
+    print(" - Claude Code: ~/.claude.json")
+    print(" - Cursor: ~/.cursor/mcp.json")
+    print(" - Windsurf: ~/.codeium/windsurf/mcp_config.json")
+    print(" - Gemini CLI: ~/.gemini/settings.json  |  Qwen Code: ~/.qwen/settings.json")
+    print(" - VS Code (native): %APPDATA%\\Code\\User\\mcp.json (uses a 'servers' key)")
+    print(" - Cline/Roo/Kilo (VS Code): extension globalStorage cline_mcp_settings.json")
+    print(" - Kiro: ~/.kiro/settings/mcp.json  |  Trae: ~/.trae/mcp.json  |  Zed: settings.json ('context_servers')\n")
     print(json.dumps(config, indent=2))
     print("\n=========================================")
     sys.exit(0)
 
 
-def get_mcp_clients() -> dict:
-    """Return a dictionary of supported MCP clients and their configurations."""
-    home = os.path.expanduser("~")
-    appdata = os.environ.get("APPDATA", "")
-    local_appdata = os.environ.get("LOCALAPPDATA", "")
-    linux_conf = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
-    mac_app = os.path.join(home, "Library", "Application Support")
-
-    def get_paths(win=None, mac=None, lin=None, extra=None):
-        paths = []
-        sys_os = platform.system()
-        if sys_os == "Windows" and win: paths.append(win)
-        elif sys_os == "Darwin" and mac: paths.append(mac)
-        elif sys_os == "Linux" and lin: paths.append(lin)
-        if extra: paths.extend(extra)
-        return paths
-
-    uwp_claude = []
-    if local_appdata:
-        packages_dir = os.path.join(local_appdata, "Packages")
-        if os.path.isdir(packages_dir):
-            for entry in os.listdir(packages_dir):
-                if entry.startswith("Claude_"):
-                    uwp_claude.append(os.path.join(packages_dir, entry, "LocalCache", "Roaming", "Claude", "claude_desktop_config.json"))
-
-    clients = {
-        "Claude Desktop": {"type": "global", "key": "mcpServers", "paths": get_paths(win=os.path.join(appdata, "Claude", "claude_desktop_config.json") if appdata else None, mac=os.path.join(mac_app, "Claude", "claude_desktop_config.json"), lin=os.path.join(linux_conf, "Claude", "claude_desktop_config.json"), extra=uwp_claude)},
-        "Cursor": {"type": "global", "key": "mcpServers", "paths": get_paths(win=os.path.join(appdata, "Cursor", "User", "globalStorage", "mcp.json") if appdata else None, mac=os.path.join(mac_app, "Cursor", "User", "globalStorage", "mcp.json"), lin=os.path.join(linux_conf, "Cursor", "User", "globalStorage", "mcp.json"))},
-        "Windsurf IDE": {"type": "global", "key": "mcpServers", "paths": [os.path.join(home, ".codeium", "windsurf", "mcp_config.json")]},
-        "Kiro IDE": {"type": "global", "key": "mcpServers", "paths": [os.path.join(home, ".kiro", "settings", "mcp.json")]},
-        "Trae IDE": {"type": "global", "key": "mcpServers", "paths": [os.path.join(home, ".trae", "mcp.json")]},
-        "Zed IDE": {"type": "global", "key": "context_servers", "paths": get_paths(win=os.path.join(local_appdata, "Zed", "settings.json") if local_appdata else None, mac=os.path.join(mac_app, "Zed", "settings.json"), lin=os.path.join(linux_conf, "zed", "settings.json"))},
-        "Roo Code (VS Code)": {"type": "global", "key": "mcpServers", "paths": get_paths(win=os.path.join(appdata, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "cline_mcp_settings.json") if appdata else None, mac=os.path.join(mac_app, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "cline_mcp_settings.json"), lin=os.path.join(linux_conf, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "cline_mcp_settings.json"))},
-        "Cline (VS Code)": {"type": "global", "key": "mcpServers", "paths": get_paths(win=os.path.join(appdata, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json") if appdata else None, mac=os.path.join(mac_app, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), lin=os.path.join(linux_conf, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"))},
-        "Claude Code (CLI)": {"type": "global", "key": "mcpServers", "paths": [os.path.join(home, ".claude.json")]},
-        "LM Studio": {"type": "global", "key": "mcpServers", "paths": [os.path.join(home, ".cache", "lm-studio", "mcpServers.json")]},
-        "VS Code Workspace": {"type": "workspace", "instructions": "Create a '.vscode/mcp.json' file locally."},
-        "Copilot CLI": {"type": "unsupported", "instructions": "Does not natively support user-provided local MCP JSON files."},
-        "Amazon Q Developer CLI": {"type": "unsupported", "instructions": "Proprietary CLI. Does not natively support global MCP JSON injection."},
-        "Gemini CLI": {"type": "unsupported", "instructions": "Does not feature a global MCP config standard."},
-        "Warp": {"type": "unsupported", "instructions": "Relies on Warp's internal workflow configuration settings."},
-        "Crush IDE / Kilo Code / Opencode / Qodo Gen / Qwen Coder / Codex / Augment Code": {"type": "fallback", "instructions": "If these are VS Code forks/extensions, configure via '.vscode/mcp.json' or their extension settings."}
-    }
-    return clients
-
 def auto_install():
-    print("\n============================================")
-    print("|     MCP UNIVERSAL AUTO-INSTALLER         |")
-    print("============================================\n")
-    config_fragment = get_config_json()
-    server_key = "nexusre-mcp"
-    server_block = config_fragment["mcpServers"][server_key]
-
-    clients = get_mcp_clients()
-    installed_count = 0
-    unsupported = []
-
-    for name, data in clients.items():
-        if data["type"] != "global":
-            unsupported.append((name, data))
-            continue
-            
-        for path in data["paths"]:
-            if not path: continue
-            
-            existing = {}
-            if os.path.exists(path):
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        existing = json.load(f)
-                except Exception:
-                    existing = {}
-
-            root_key = data["key"]
-            if root_key not in existing:
-                existing[root_key] = {}
-
-            if server_key in existing[root_key]:
-                print(f"[OK] {name}")
-                print(f"    Already configured -> {path}")
-            else:
-                print(f"[+] {name}")
-                print(f"    Installing MCP config -> {path}")
-
-            existing[root_key][server_key] = server_block
-            parent_dir = os.path.dirname(path)
-            if parent_dir:
-                os.makedirs(parent_dir, exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(existing, f, indent=2)
-
-            installed_count += 1
-
-    if installed_count == 0:
-        print("[!] No standard MCP configuration files were written.")
-    else:
-        print(f"\n[*] Successfully configured {installed_count} client(s).\n")
-
-    print("\n--- Manual Configuration Guide ---")
-    for name, data in unsupported:
-        print(f"- {name}: {data['instructions']}")
-    print("\n============================================")
+    install_report = _do_client_injection(verbose=True, only_if_detected=False)
     sys.exit(0)
+
+
+def _do_client_injection(verbose: bool, only_if_detected: bool) -> dict:
+    """Inject the NexusRE server block into every known MCP client.
+
+    only_if_detected=True  -> only touch clients that appear to be installed.
+    only_if_detected=False -> write config for every client (full coverage).
+    """
+    from core.clients import iter_clients, inject_server, MANUAL_CLIENTS, SERVER_NAME
+
+    server_block = get_config_json()["mcpServers"][SERVER_NAME]
+
+    if verbose:
+        print("\n============================================")
+        print("|     MCP UNIVERSAL AUTO-INSTALLER         |")
+        print("============================================\n")
+
+    installed = already = skipped = 0
+    touched_clients = 0
+
+    for client in iter_clients():
+        results = inject_server(client, server_block, only_if_detected=only_if_detected)
+        if not results:
+            continue
+        client_touched = False
+        for r in results:
+            status = r["status"]
+            if status == "installed":
+                installed += 1
+                client_touched = True
+                if verbose:
+                    print(f"[+] {client.name}\n    Installed -> {r['path']}")
+            elif status == "already":
+                already += 1
+                client_touched = True
+                if verbose:
+                    print(f"[OK] {client.name}\n    Already configured -> {r['path']}")
+            elif status == "skipped-not-detected":
+                skipped += 1
+            elif status.startswith("error:"):
+                if verbose:
+                    print(f"[-] {client.name}\n    {status}")
+        if client_touched:
+            touched_clients += 1
+
+    if verbose:
+        print(f"\n[*] {installed} new, {already} already configured across {touched_clients} client(s).")
+        if skipped:
+            print(f"[*] Skipped {skipped} path(s) for clients not detected on this machine.")
+        print("\n--- Manual configuration (formats we won't auto-edit) ---")
+        for name, instr in MANUAL_CLIENTS:
+            print(f"- {name}: {instr}")
+        print("\n============================================")
+
+    return {"installed": installed, "already": already, "skipped": skipped, "clients": touched_clients}
 
 def install_plugins():
     """Auto-detect installed RE tools and copy the corresponding backend plugins."""
-    print("[*] Scanning the entire computer for RE tools. This may take a few minutes...")
-    tools_found = deep_scan_for_re_tools()
+    deep = "--deep" in sys.argv
+    if deep:
+        print("[*] Deep-scanning all drives for RE tools. This may take a few minutes...")
+        tools_found = deep_scan_for_re_tools()
+    else:
+        print("[*] Fast-scanning for RE tools (registry + known paths)...")
+        tools_found = fast_scan_for_re_tools()
+        if not any(d["paths"] for d in tools_found.values()):
+            print("[*] Nothing found in known locations — falling back to a full drive scan...")
+            tools_found = deep_scan_for_re_tools()
     installed = do_install_plugins(tools_found)
     print(f"\n[*] Installed {installed} plugin(s). Restart your RE tools for changes to take effect.")
     sys.exit(0)
@@ -191,14 +159,19 @@ def setup_wizard():
     print("============================================")
     print("")
 
-    print("[1/4] Scanning the entire computer for reverse engineering tools...")
-    print("      (This may take a few minutes, please be patient)")
-    tools_found = deep_scan_for_re_tools()
-    
+    print("[1/4] Detecting reverse engineering tools (registry + known paths)...")
+    tools_found = fast_scan_for_re_tools()
     count = sum(1 for data in tools_found.values() if data["paths"])
-    print(f"\n  Found {count} tool types.\n")
+    if count == 0:
+        print("      Nothing in known locations — running a full drive scan (slower)...")
+        tools_found = deep_scan_for_re_tools()
+        count = sum(1 for data in tools_found.values() if data["paths"])
+
+    print(f"\n  Found {count} tool type(s).\n")
     for name, data in tools_found.items():
-        if not data["paths"]:
+        if data["paths"]:
+            print(f"  [+] {name}: {data['paths'][0]}")
+        else:
             print(f"  [-] {name}: not found")
 
     print("\n[2/4] Installing backend plugins...")
@@ -234,45 +207,70 @@ def install_plugins_silent():
 
 
 def auto_install_silent():
-    config_fragment = get_config_json()
-    server_key = "nexusre-mcp"
-    server_block = config_fragment["mcpServers"][server_key]
-    
-    clients = get_mcp_clients()
-    installed = 0
+    """Configure only the MCP clients that are actually installed (setup wizard)."""
+    report = _do_client_injection(verbose=False, only_if_detected=True)
+    total = report["installed"] + report["already"]
+    if total:
+        print(f"  [+] Configured {report['clients']} detected MCP client(s) "
+              f"({report['installed']} new, {report['already']} already set).")
+    else:
+        print("  [-] No installed MCP clients detected. Run 'nexusre-mcp --install' to configure all known clients anyway.")
 
-    for name, data in clients.items():
-        if data["type"] != "global": continue
-        for path in data["paths"]:
-            if not path: continue
-            
-            existing = {}
-            if os.path.exists(path):
+
+def doctor():
+    """Diagnose the install: clients configured, RE tools detected, backends live, deps."""
+    print("\n============================================")
+    print("|     NEXUSRE-MCP DOCTOR                    |")
+    print("============================================\n")
+
+    print("[MCP CLIENTS]")
+    from core.clients import iter_clients, SERVER_NAME
+    for client in iter_clients():
+        detected = client.is_detected()
+        configured = False
+        for p in client.paths:
+            if os.path.exists(p):
                 try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        existing = json.load(f)
-                except Exception:
+                    with open(p, "r", encoding="utf-8") as f:
+                        if SERVER_NAME in f.read():
+                            configured = True
+                            break
+                except OSError:
                     pass
+        mark = "[OK]" if configured else ("[..]" if detected else "[--]")
+        state = "configured" if configured else ("detected, not configured" if detected else "not detected")
+        print(f"  {mark} {client.name}: {state}")
 
-            root_key = data["key"]
-            if root_key not in existing:
-                existing[root_key] = {}
+    print("\n[RE TOOLS]")
+    tools = fast_scan_for_re_tools()
+    for name, data in tools.items():
+        if data["paths"]:
+            print(f"  [OK] {name}: {data['paths'][0]}")
+        else:
+            print(f"  [--] {name}: not found")
 
-            if server_key not in existing[root_key]:
-                existing[root_key][server_key] = server_block
-                try:
-                    parent_dir = os.path.dirname(path)
-                    if parent_dir:
-                        os.makedirs(parent_dir, exist_ok=True)
-                    with open(path, "w", encoding="utf-8") as f:
-                        json.dump(existing, f, indent=2)
-                    print(f"  [+] {name} config updated")
-                    installed += 1
-                except Exception:
-                    pass
+    print("\n[LIVE BACKENDS]")
+    try:
+        from core.auto_session import detect_running_backends
+        backends = detect_running_backends()
+        if backends:
+            for b in backends:
+                print(f"  [OK] {b['backend']} on port {b['port']}")
+        else:
+            print("  [--] none running")
+    except Exception as e:
+        print(f"  [--] probe failed: {e}")
 
-    if installed == 0:
-        print("  [-] No standard MCP clients updated automatically.")
+    print("\n[OPTIONAL DEPENDENCIES]")
+    for mod in ["frida", "capstone", "keystone", "unicorn", "pymem", "yara", "r2pipe", "angr", "github", "psutil"]:
+        try:
+            __import__(mod)
+            print(f"  [OK] {mod}")
+        except ImportError:
+            print(f"  [--] {mod} (install with: pip install nexusre-mcp[all])")
+
+    print("\n============================================")
+    sys.exit(0)
 
 
 def quickstart():
@@ -331,19 +329,24 @@ def quickstart():
 
 def print_help():
     print("""
-NexusRE-MCP Server v4.0
+NexusRE-MCP Server v4.1
 =======================================
 
 Usage:
   nexusre-mcp                       Start the MCP server (stdio transport)
-  nexusre-mcp setup                 One-command setup wizard
+  nexusre-mcp setup                 One-command setup wizard (detect + plugins + config)
+  nexusre-mcp doctor                Diagnose clients, tools, backends, and dependencies
   nexusre-mcp quickstart            Interactive quickstart guide
   nexusre-mcp --config              Print JSON config for manual setup
-  nexusre-mcp --install             Auto-inject config into all supported IDEs
-  nexusre-mcp --install-plugins     Auto-copy plugins to IDA/Ghidra/x64dbg
+  nexusre-mcp --install             Inject config into EVERY known MCP client (full coverage)
+  nexusre-mcp --install-plugins     Fast-detect RE tools and copy backend plugins
+  nexusre-mcp --install-plugins --deep   Full multi-drive scan for RE tools
   nexusre-mcp --transport sse       Start with SSE transport (HTTP)
   nexusre-mcp --port 8080           Set the SSE server port
   nexusre-mcp --help                Show this help message
+
+Auto-configures: Claude Desktop/Code, Cursor, Windsurf, VS Code (+Insiders/VSCodium),
+  Cline/Roo/Kilo, Gemini CLI, Qwen Code, Kiro, Trae, Zed, LM Studio, Witsy, Cherry Studio.
 
 Supported Backends:
   - ida          (Port 10101)    - ghidra       (Port 10102)
@@ -511,6 +514,9 @@ def main_cli():
 
     if "setup" in sys.argv:
         setup_wizard()
+
+    if "doctor" in sys.argv:
+        doctor()
 
     if "quickstart" in sys.argv:
         quickstart()
