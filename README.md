@@ -34,16 +34,24 @@ You don't need to write separate scripts for every tool you use. NexusRE connect
 
 Our custom installer automatically downloads its own sandboxed Python toolchain (via `uv`) and injects the MCP configuration directly into your IDE. **You do not need Python installed on your system!**
 
-### Option A: The "One-Click" Setup Wizard (Windows — Recommended)
+### Option A: NexusRE-Setup.exe (Windows, recommended)
 
-Double-click **`install.bat`**. It will automatically request Administrator privileges and then:
+Run **`NexusRE-Setup.exe`** and click **Install / Repair**. It is a single native C++ program with the project embedded, and it:
 
-1.  **Download & install** the `uv` package manager and a sandboxed Python 3.12 if you don't already have them.
-2.  **Detect your RE tools** via the Windows registry, PATH, and known install paths (fast — no multi-minute crawl) — IDA Pro, Ghidra, x64dbg, Binary Ninja, Cheat Engine, dnSpy, radare2, Cutter.
-3.  **Install backend plugins** directly into each tool it finds, with zero-touch auto-start hooks.
-4.  **Inject MCP configuration** into every detected AI assistant — **Claude Desktop**, **Claude Code**, **Cursor**, **Windsurf**, **VS Code** (+ Insiders / VSCodium, native MCP), **Cline**, **Roo Code**, **Kilo Code**, **Gemini CLI**, **Qwen Code**, **Kiro**, **Trae**, **Zed**, **LM Studio**, **Witsy**, and **Cherry Studio** — each in its own correct config schema.
-5.  **Auto-fix IDA Pro Python bindings** by running `idapyswitch.exe` if IDA is detected, so you never have to deal with "Python not found" errors.
-6.  **Probe for running backends** and auto-connect to any tools you already have open.
+1.  **Builds a private Python environment** in the install folder, downloading `uv` and Python 3.12 if needed.
+2.  **Starts the MCP server and checks that it answers** before changing any other program.
+3.  **Connects your AI assistants**: Claude Desktop, Claude Code, Cursor, Windsurf, VS Code (+ Insiders / VSCodium), Cline, Roo Code, Kilo Code, Kiro, Trae, Zed, Gemini CLI, Qwen Code, Antigravity, Codex CLI, GitHub Copilot CLI, opencode, Amazon Q, LM Studio and Witsy.
+4.  **Installs plugins** into IDA Pro, Ghidra, x64dbg, Binary Ninja and Cheat Engine.
+
+Existing configs are backed up (`*.nexusre-bak`) and your other servers and comments are kept. A config that can't be read is left alone and reported. Use **Check** to test an install and **Uninstall** to undo it. Running tools are never closed; restart them yourself afterwards.
+
+It can also be scripted:
+
+```powershell
+NexusRE-Setup.exe --silent install|check|uninstall [--dir PATH] [--clients detected|all|none] [--no-plugins] [--deep]
+```
+
+To build it you need git, CMake and Visual Studio 2022+ with the C++ workload: `python installer/build.py` writes `dist/NexusRE-Setup.exe`. The older `install.bat` still works.
 
 > Run `uv run main.py doctor` any time to see exactly which clients are configured, which RE tools were found, which backends are live, and which optional dependencies are installed.
 
@@ -115,7 +123,7 @@ NexusRE connects to backend plugins in the `plugins/` folder. Right now, it supp
 ## 🛠 Setting up the Backend Plugins
 
 ### The Automatic Way (Windows)
-Double-click **`install.bat`**. The setup wizard handles everything — finding your tools, copying plugins, and fixing Python bindings.
+Run **`NexusRE-Setup.exe`**. It finds your tools and copies the plugins.
 
 ### The Manual Way (Mac/Linux or Custom Installs)
 If you need to install them manually, here is how to set up each one from the `plugins/` folder:
@@ -126,7 +134,7 @@ If you need to install them manually, here is how to set up each one from the `p
    - Or the `plugins` folder inside your IDA install directory
 2. Restart IDA. The server starts automatically on port `10101`.
 
-> **⚠️ IDA Pro Python Fix:** If IDA complains about Python, run `idapyswitch.exe` from your IDA install folder. This binds IDA to your system's Python. Our setup wizard does this automatically on Windows.
+> **⚠️ IDA Pro Python Fix:** If IDA complains about Python, run `idapyswitch.exe` from your IDA install folder. This binds IDA to your system's Python.
 
 ### 🐉 Ghidra
 1. Open Ghidra and navigate to your project.
@@ -165,9 +173,9 @@ If you need to install them manually, here is how to set up each one from the `p
 
 | Problem | Fix |
 |---|---|
-| **IDA says "Python not found"** | Run `idapyswitch.exe` from your IDA install folder, or re-run `install.bat` which does it automatically. |
+| **IDA says "Python not found"** | Run `idapyswitch.exe` from your IDA install folder. |
 | **Ghidra won't start** | Install **JDK 17 or 21** and add it to your PATH. |
-| **MCP server disconnects** | Make sure `uv` is installed. Re-run `install.bat` to re-sync dependencies. |
+| **MCP server disconnects** | Run `NexusRE-Setup.exe` and click **Install / Repair**. |
 | **"Server not found" in Claude/Cursor** | Restart your IDE after running the installer. The config is injected but the IDE needs a restart to pick it up. |
 | **Backend not detected** | Make sure your RE tool (IDA/Ghidra/CE) is actually running. The setup wizard probes for active backends on ports 10101-10105. |
 

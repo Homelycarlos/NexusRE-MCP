@@ -14,6 +14,7 @@ import os
 import sys
 import string
 import ctypes
+import re
 import shutil
 
 
@@ -28,7 +29,7 @@ def _tool_registry() -> dict:
         },
         "Ghidra": {
             "markers": ["ghidrarun.bat", "ghidrarun"],
-            "paths": [], "plugin_dest": "Ghidra/Features/Python/ghidra_scripts",
+            "paths": [], "plugin_dest": "",
             "src": ["ghidra/ghidra_backend_plugin.py", "ghidra/ghidra_backend_plugin.java"],
         },
         "x64dbg": {
@@ -141,7 +142,7 @@ def _windows_registry_dirs(tools: dict):
                             loc_dir = loc if os.path.isdir(loc) else os.path.dirname(loc.strip('"').split(",")[0])
                             low = disp.lower()
                             for hint, tool in name_hints.items():
-                                if hint in low and tool in tools and os.path.isdir(loc_dir):
+                                if re.search(rf"\b{hint}\b", low) and tool in tools and os.path.isdir(loc_dir):
                                     if loc_dir not in tools[tool]["paths"]:
                                         tools[tool]["paths"].append(loc_dir)
                     except OSError:
@@ -175,7 +176,7 @@ def _appdata_defaults(tools: dict):
         if os.path.exists(binja_appdata) and binja_appdata not in tools["Binary Ninja"]["paths"]:
             tools["Binary Ninja"]["paths"].append(binja_appdata)
     ghidra_scripts = os.path.join(os.path.expanduser("~"), "ghidra_scripts")
-    if ghidra_scripts not in tools["Ghidra"]["paths"]:
+    if os.path.isdir(ghidra_scripts):
         tools["Ghidra"]["paths"].append(ghidra_scripts)
 
 
@@ -190,7 +191,16 @@ def fast_scan_for_re_tools() -> dict:
             _scan_dir_shallow(base, tools)
         except Exception:
             continue
+    _dedupe(tools)
     return tools
+
+
+def _dedupe(tools: dict):
+    for data in tools.values():
+        unique = {}
+        for p in data["paths"]:
+            unique.setdefault(os.path.normcase(os.path.normpath(p)), os.path.normpath(p))
+        data["paths"] = list(unique.values())
 
 
 # ── Deep detection: bounded multi-drive walk ──────────────────────────────────
@@ -242,151 +252,172 @@ def deep_scan_for_re_tools(include_drive_walk: bool = True) -> dict:
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(drives))) as executor:
         executor.map(scan_drive, drives)
 
+    _dedupe(tools)
     return tools
 
 
-def do_install_plugins(tools_found, silent=False):
-    import urllib.request
-    import json
-    import zipfile
-    import tempfile
+IDA_HOOK = "import ida_backend_plugin"
+X64DBG_HOOK = 'Python "import x64dbg_backend_plugin"'
 
-    script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    plugins_dir = os.path.join(script_dir, "plugins")
+
+def _plugins_dir() -> str:
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins")
+
+
+def _plugin_dirs(tool_name: str, data: dict) -> list:
+    """Where a tool's plugin belongs. IDA and Ghidra load from the user profile,
+    which needs no admin rights and covers every installed version."""
+    if not data["paths"]:
+        return []
+    if tool_name == "IDA Pro" and os.environ.get("APPDATA"):
+        return [os.path.join(os.environ["APPDATA"], "Hex-Rays", "IDA Pro", "plugins")]
+    if tool_name == "Ghidra":
+        return [os.path.join(os.path.expanduser("~"), "ghidra_scripts")]
+    return [os.path.join(p, os.path.normpath(data["plugin_dest"])) for p in data["paths"]]
+
+
+def _ida_rc() -> str:
+    return os.path.join(os.environ.get("APPDATA", ""), "Hex-Rays", "IDA Pro", "idapythonrc.py")
+
+
+def _add_line(path: str, line: str):
+    """Append `line` to a startup script unless it is already there."""
+    text = ""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            text = f.read()
+    if line in text.splitlines():
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(("\n" if text and not text.endswith("\n") else "") + line + "\n")
+
+
+def _remove_line(path: str, line: str):
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        lines = f.readlines()
+    kept = [x for x in lines if x.strip() != line]
+    if kept != lines:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.writelines(kept)
+
+
+def _install_x64dbgpy(path: str):
+    """x64dbg has no built-in Python; fetch the official x64dbgpy plugin if missing."""
+    release = os.path.dirname(path) if os.path.basename(path).lower() in ("x32", "x64") else path
+    if any(os.path.exists(os.path.join(release, arch, "plugins", f"x64dbgpy.{ext}"))
+           for arch, ext in (("x32", "dp32"), ("x64", "dp64"))):
+        return
+    import io
+    import json
+    import urllib.request
+    import zipfile
+
+    def get(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "NexusRE-MCP-Installer"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.read()
+
+    info = json.loads(get("https://api.github.com/repos/x64dbg/x64dbgpy/releases/latest"))
+    url = next(a["browser_download_url"] for a in info["assets"]
+               if "x64dbgpy" in a["name"] and a["name"].endswith(".zip"))
+    zipfile.ZipFile(io.BytesIO(get(url))).extractall(release)
+
+
+def _hook_x64dbg(path: str):
+    import configparser
+    mac = os.path.join(path, "scripts", "init.mac")
+    _add_line(mac, X64DBG_HOOK)
+    for exe in ("x64dbg", "x32dbg"):
+        ini = os.path.join(path, exe + ".ini")
+        if not os.path.exists(ini):
+            continue
+        config = configparser.ConfigParser(interpolation=None, strict=False)
+        config.optionxform = str
+        config.read(ini, encoding="utf-8-sig")
+        if not config.has_section("Events"):
+            config.add_section("Events")
+        if config["Events"].get("InitScript"):   # never replace the user's own script
+            continue
+        config["Events"]["InitScript"] = r"scripts\init.mac"
+        with open(ini, "w", encoding="utf-8") as f:
+            config.write(f, space_around_delimiters=False)
+
+
+def do_install_plugins(tools_found, silent=False, errors=None):
+    """Copy backend plugins into every detected tool. Returns the number of files
+    copied; failures are appended to `errors`. Running tools are never restarted,
+    because that would discard unsaved work."""
+    errors = [] if errors is None else errors
+    say = (lambda *_: None) if silent else print
     installed = 0
 
     for tool_name, data in tools_found.items():
-        if not data["src"]:
+        if not data["src"] or not data["paths"]:
+            continue
+        sources = [os.path.join(_plugins_dir(), os.path.normpath(s)) for s in data["src"]]
+        sources = [s for s in sources if os.path.exists(s)]
+        if not sources:
+            say(f"  [!] {tool_name}: found, but its plugin must be compiled first (see plugins/)")
             continue
 
-        if tool_name == "x64dbg" and data["paths"]:
+        if tool_name == "x64dbg":
             for path in data["paths"]:
-                dp32_path = os.path.join(path, "x32", "plugins", "x64dbgpy.dp32")
-                dp64_path = os.path.join(path, "x64", "plugins", "x64dbgpy.dp64")
-                if not os.path.exists(dp32_path) and not os.path.exists(dp64_path):
-                    if not silent:
-                        print(f"  [*] x64dbgpy is missing in {path}. Downloading and installing...")
-                    try:
-                        req = urllib.request.Request("https://api.github.com/repos/x64dbg/x64dbgpy/releases/latest", headers={'User-Agent': 'Mozilla/5.0'})
-                        with urllib.request.urlopen(req) as response:
-                            release_info = json.loads(response.read().decode())
-                            zip_url = next(asset['browser_download_url'] for asset in release_info['assets'] if 'x64dbgpy' in asset['name'] and asset['name'].endswith('.zip'))
-
-                        with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp:
-                            tmp_path = tmp.name
-                            req_zip = urllib.request.Request(zip_url, headers={'User-Agent': 'Mozilla/5.0'})
-                            with urllib.request.urlopen(req_zip) as response_zip:
-                                shutil.copyfileobj(response_zip, tmp)
-
-                        with zipfile.ZipFile(tmp_path, 'r') as zip_ref:
-                            extract_path = os.path.dirname(path) if path.endswith("x32") or path.endswith("x64") else path
-                            zip_ref.extractall(extract_path)
-
-                        os.unlink(tmp_path)
-                        if not silent:
-                            print(f"  [+] x64dbgpy installed successfully into {path}.")
-                    except Exception as e:
-                        if not silent:
-                            print(f"  [-] Failed to install x64dbgpy automatically: {e}")
-
-        for path in data["paths"]:
-            dest_dir = os.path.join(path, os.path.normpath(data["plugin_dest"]))
-            if not os.path.exists(dest_dir):
                 try:
-                    os.makedirs(dest_dir, exist_ok=True)
-                except Exception:
-                    continue
+                    _install_x64dbgpy(path)
+                except Exception as e:
+                    errors.append(f"x64dbg: could not install x64dbgpy: {e}")
+                    say(f"  [-] {errors[-1]}")
 
-            for src_rel in data["src"]:
-                src_full = os.path.join(plugins_dir, os.path.normpath(src_rel))
-                if os.path.exists(src_full):
-                    dst_full = os.path.join(dest_dir, os.path.basename(src_rel))
-                    try:
-                        shutil.copy2(src_full, dst_full)
-                        if not silent:
-                            print(f"  [+] {tool_name}: Copied plugin to {dest_dir}")
-                        installed += 1
+        for dest_dir in _plugin_dirs(tool_name, data):
+            try:
+                os.makedirs(dest_dir, exist_ok=True)
+                for src in sources:
+                    shutil.copy2(src, os.path.join(dest_dir, os.path.basename(src)))
+                    installed += 1
+                say(f"  [+] {tool_name}: plugin installed in {dest_dir}")
+            except OSError as e:
+                hint = " (run the installer as administrator)" if isinstance(e, PermissionError) else ""
+                errors.append(f"{tool_name}: {e}{hint}")
+                say(f"  [-] {errors[-1]}")
 
-                        import psutil
-                        import subprocess
-
-                        if tool_name == "IDA Pro":
-                            appdata = os.environ.get("APPDATA", "")
-                            if appdata:
-                                rc_path = os.path.join(appdata, "Hex-Rays", "IDA Pro", "idapythonrc.py")
-                                try:
-                                    os.makedirs(os.path.dirname(rc_path), exist_ok=True)
-                                    hook_code = "\nimport ida_backend_plugin\n"
-                                    if not os.path.exists(rc_path) or hook_code not in open(rc_path).read():
-                                        with open(rc_path, "a") as f:
-                                            f.write(hook_code)
-                                        if not silent:
-                                            print(f"  [+] Injected auto-start hook into {rc_path}")
-                                except Exception:
-                                    pass
-
-                            for proc in psutil.process_iter(['name', 'exe', 'pid']):
-                                if proc.info['name'] and proc.info['name'].lower() in ('ida.exe', 'ida64.exe'):
-                                    exe_path = proc.info.get('exe')
-                                    if exe_path and os.path.exists(exe_path):
-                                        if not silent:
-                                            print(f"  [*] Restarting {proc.info['name']} (PID: {proc.info['pid']}) to load bridge...")
-                                        try:
-                                            os.system(f"taskkill /F /PID {proc.info['pid']} >nul 2>&1")
-                                            subprocess.Popen([exe_path])
-                                            if not silent:
-                                                print(f"  [+] {proc.info['name']} restarted successfully.")
-                                        except Exception as e:
-                                            if not silent:
-                                                print(f"  [-] Failed to restart {proc.info['name']}: {e}")
-
-                        if tool_name == "x64dbg":
-                            try:
-                                base_dir = os.path.dirname(dest_dir)
-                                release_dir = os.path.dirname(base_dir)
-                                ini_name = "x64dbg.ini" if "x64" in release_dir.lower() else "x32dbg.ini"
-                                ini_path = os.path.join(release_dir, ini_name)
-
-                                scripts_dir = os.path.join(release_dir, "scripts")
-                                os.makedirs(scripts_dir, exist_ok=True)
-
-                                mac_path = os.path.join(scripts_dir, "init.mac")
-                                with open(mac_path, "w") as f:
-                                    f.write('Python "import x64dbg_backend_plugin"\n')
-
-                                if os.path.exists(ini_path):
-                                    import configparser
-                                    config = configparser.ConfigParser()
-                                    config.optionxform = str
-                                    config.read(ini_path)
-                                    if 'Events' not in config:
-                                        config['Events'] = {}
-                                    config['Events']['InitScript'] = r'scripts\init.mac'
-                                    with open(ini_path, 'w') as f:
-                                        config.write(f, space_around_delimiters=False)
-                                    if not silent:
-                                        print(f"  [+] Injected zero-touch Python hook into {ini_name}")
-                            except Exception as e:
-                                if not silent:
-                                    print(f"  [-] Failed to configure x64dbg.ini autorun: {e}")
-
-                            for proc in psutil.process_iter(['name', 'exe', 'pid']):
-                                if proc.info['name'] and proc.info['name'].lower() in ('x64dbg.exe', 'x32dbg.exe'):
-                                    exe_path = proc.info.get('exe')
-                                    if exe_path and os.path.exists(exe_path):
-                                        if not silent:
-                                            print(f"  [*] Restarting {proc.info['name']} (PID: {proc.info['pid']}) to load bridge...")
-                                        try:
-                                            os.system(f"taskkill /F /PID {proc.info['pid']} >nul 2>&1")
-                                            subprocess.Popen([exe_path])
-                                            if not silent:
-                                                print(f"  [+] {proc.info['name']} restarted successfully.")
-                                        except Exception as e:
-                                            if not silent:
-                                                print(f"  [-] Failed to restart {proc.info['name']}: {e}")
-
-                    except Exception as e:
-                        if not silent:
-                            print(f"  [!] Failed to copy {src_full} to {dest_dir}: {e}")
+        try:
+            if tool_name == "IDA Pro" and os.environ.get("APPDATA"):
+                _add_line(_ida_rc(), IDA_HOOK)
+            elif tool_name == "x64dbg":
+                for path in data["paths"]:
+                    _hook_x64dbg(path)
+        except Exception as e:
+            errors.append(f"{tool_name}: auto-start hook failed: {e}")
+            say(f"  [-] {errors[-1]}")
 
     return installed
+
+
+def do_remove_plugins(tools_found, errors=None) -> int:
+    """Delete the plugin files and startup hooks written by do_install_plugins."""
+    errors = [] if errors is None else errors
+    removed = 0
+    for tool_name, data in tools_found.items():
+        for dest_dir in _plugin_dirs(tool_name, data):
+            for src in data["src"]:
+                target = os.path.join(dest_dir, os.path.basename(src))
+                try:
+                    if os.path.isfile(target):
+                        os.remove(target)
+                        removed += 1
+                        print(f"  [+] {tool_name}: removed {target}")
+                except OSError as e:
+                    errors.append(f"{tool_name}: {e}")
+                    print(f"  [-] {errors[-1]}")
+        try:
+            if tool_name == "IDA Pro":
+                _remove_line(_ida_rc(), IDA_HOOK)
+            elif tool_name == "x64dbg":
+                for path in data["paths"]:
+                    _remove_line(os.path.join(path, "scripts", "init.mac"), X64DBG_HOOK)
+        except OSError as e:
+            errors.append(f"{tool_name}: {e}")
+    return removed

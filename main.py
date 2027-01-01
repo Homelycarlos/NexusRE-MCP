@@ -329,7 +329,7 @@ def quickstart():
 
 def print_help():
     print("""
-NexusRE-MCP Server v4.2
+NexusRE-MCP Server v4.3
 =======================================
 
 Usage:
