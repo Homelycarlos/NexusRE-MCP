@@ -1,41 +1,26 @@
 name: NexusRE Offset Auto-Updater
+
+# Placeholder / no-op.
+#
+# The real job would spawn a headless r2/Binja session, run
+# validate_signatures across mapped binaries, auto-recover any dead
+# signatures, and push refreshed offsets back to a repo. That logic is not
+# wired up yet, so this workflow intentionally does nothing and succeeds,
+# rather than failing daily on a heavy `pip install .[all]` (angr, vmmpy,
+# frida, ...) that cannot build on a clean runner.
+#
+# To implement it for real: restore a Python setup, install only the light
+# deps the validation path needs, and call the signature tools
+# (see the git history of this file for the original sketch).
+
 on:
   schedule:
-    - cron: '0 0 * * *' # Run daily at midnight
-  workflow_dispatch: # Allow manual trigger
+    - cron: '0 0 * * *'   # daily at midnight UTC
+  workflow_dispatch:       # allow manual trigger
 
 jobs:
   validate-offsets:
-    runs-on: windows-latest
-    
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install NexusRE
-        run: pip install .[all]
-
-      - name: Fetch Target Binary # You would replace this with fetching your actual game binary/dump
-        run: echo "Fetching target game binary for analysis..."
-        
-      - name: Run Background Validation
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python -c "
-          import asyncio
-          from core.server import validate_signatures
-          # This is a stub for the CI runner
-          # In a real environment, you'd spawn a headless r2/binja session
-          print('Running signature validation across mapped binaries...')
-          # results = asyncio.run(validate_signatures('headless_session', 'r6siege'))
-          # if results['dead'] > 0:
-          #   print(f'Found {results[\'dead\']} dead signatures. Auto-recovering...')
-          #   asyncio.run(auto_recover_signatures('headless_session', 'r6siege'))
-          #   sync_offsets_to_github('username/repo', os.environ['GITHUB_TOKEN'], results)
-          "
+      - name: Placeholder
+        run: echo "Offset auto-updater is a no-op placeholder; no validation logic is wired up yet."
