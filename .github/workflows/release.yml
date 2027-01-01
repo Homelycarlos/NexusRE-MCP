@@ -25,7 +25,7 @@ jobs:
 
       - name: Verify server imports
         run: |
-          uv run --with "mcp[cli]" --with pydantic --with aiohttp python -c "
+          uv run --with "mcp[cli]>=1.0.0,<2" --with pydantic --with aiohttp python -c "
           import sys
           sys.path.insert(0, '.')
           from core.server import mcp
