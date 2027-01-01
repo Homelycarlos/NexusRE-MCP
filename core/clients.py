@@ -215,11 +215,15 @@ def iter_clients() -> List[Client]:
     add("Witsy", "nested",
         win=os.path.join(appdata, "Witsy", "settings.json") if appdata else None,
         mac_=os.path.join(mac, "Witsy", "settings.json"),
-        detect=[os.path.join(appdata, "Witsy") if appdata else None])
+        lin=os.path.join(xdg, "Witsy", "settings.json"),
+        detect=[os.path.join(appdata, "Witsy") if appdata else None,
+                os.path.join(mac, "Witsy"), os.path.join(xdg, "Witsy")])
     add("Cherry Studio", "nested",
         win=os.path.join(appdata, "CherryStudio", "mcp.json") if appdata else None,
         mac_=os.path.join(mac, "CherryStudio", "mcp.json"),
-        detect=[os.path.join(appdata, "CherryStudio") if appdata else None])
+        lin=os.path.join(xdg, "CherryStudio", "mcp.json"),
+        detect=[os.path.join(appdata, "CherryStudio") if appdata else None,
+                os.path.join(mac, "CherryStudio"), os.path.join(xdg, "CherryStudio")])
 
     return clients
 
